@@ -1,4 +1,4 @@
-from typing import Self
+from collections.abc import Iterable
 
 import discord.ui
 
@@ -42,7 +42,7 @@ class ResponseView(discord.ui.LayoutView):
 class ConfirmView(discord.ui.LayoutView):
     interaction: discord.Interaction
 
-    def __init__(self, items: list[discord.ui.Item[Self]]) -> None:
+    def __init__(self, items: Iterable[discord.ui.Item[discord.ui.LayoutView]]) -> None:
         super().__init__()
         for item in items:
             self.add_item(item)

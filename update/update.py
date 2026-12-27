@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import suppress
 from typing import TYPE_CHECKING, cast
 
@@ -14,6 +15,16 @@ from .views import ConfirmView, ResponseView, UpdateModal
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+def _mention_footer(
+    component: discord.Component | discord.ui.Item[discord.ui.LayoutView],
+) -> str | None:
+    if not isinstance(component, (discord.TextDisplay, discord.ui.TextDisplay)):
+        return None
+    if re.fullmatch(r"-# (?:@everyone|<@&[0-9]+>)", component.content):
+        return component.content
+    return None
 
 
 class Update(commands.Cog):
@@ -99,7 +110,7 @@ class Update(commands.Cog):
         elif mention_type.value == 2:
             mention = "@everyone"
 
-        if not payload:
+        if payload is None:
             modal = UpdateModal()
             await ctx.interaction.response.send_modal(modal)
 
@@ -160,6 +171,7 @@ class Update(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
         message="The message that should be edited.",
+        payload="The raw message payload to use instead of opening the editor.",
         image="The image that should be used for the update message.",
         clear_image="Whether the image should be cleared.",
     )
@@ -206,14 +218,20 @@ class Update(commands.Cog):
         image_file = await image.to_file() if image else None
 
         components = message.components
-        if self.check_basic_message(components):
+        mention = _mention_footer(components[-1]) if len(components) > 1 else None
+        if mention:
+            components = components[:-1]
+
+        if payload is not None:
+            view = self.build_view_from_payload(payload)
+        elif self.check_basic_message(components):
             assert isinstance(components[0], discord.TextDisplay)
             message_component = components[0]
             title = message_component.content.split("\n")[0].removeprefix("# ").strip()
             text = "\n".join(message_component.content.split("\n")[1:]).strip()
             old_image_file = (
                 components[1].items[0].media
-                if len(components) > 2
+                if len(components) > 1
                 and isinstance(components[1], discord.MediaGalleryComponent)
                 else None
             )
@@ -236,8 +254,6 @@ class Update(commands.Cog):
                 view.add_item(
                     discord.ui.MediaGallery(discord.MediaGalleryItem(image_file))
                 )
-        elif payload:
-            view = self.build_view_from_payload(payload)
         else:
             await ctx.send(
                 view=ResponseView(
@@ -247,6 +263,9 @@ class Update(commands.Cog):
                 ephemeral=True,
             )
             return
+
+        if mention and not (view.children and _mention_footer(view.children[-1])):
+            view.add_item(discord.ui.TextDisplay(mention))
 
         attachments = message.attachments
         if image_file:
@@ -363,13 +382,13 @@ class Update(commands.Cog):
         if not isinstance(raw_data, dict):
             raise ValueError("Payload must be a JSON object")
 
+        # Older payloads wrap the message in a Discord interaction response.
         data = raw_data.get("data")
-        if not isinstance(data, dict):
-            raise ValueError("Payload must contain a data object")
-
-        raw_components = data.get("components")
+        if "components" not in raw_data and isinstance(data, dict):
+            raw_data = data
+        raw_components = raw_data.get("components")
         if not isinstance(raw_components, list):
-            raise ValueError("Payload data must contain a components list")
+            raise ValueError("Payload must contain a components list")
 
         components: list[discord.Component] = []
         for raw_component in raw_components:
@@ -390,31 +409,12 @@ class Update(commands.Cog):
         return discord.ui.LayoutView.from_message(ComponentsMessage(components))
 
     def check_basic_message(self, components: list[discord.Component]) -> bool:
-        """
-        Checks if the components list matches a valid update message structure:
-        - [Message]
-        - [Message, Image]
-        - [Message, Mention]
-        - [Message, Image, Mention]
-        """
+        """Check for a text body and optional image after removing the mention."""
         if not components or not isinstance(components[0], discord.TextDisplay):
             return False
 
-        if len(components) == 1:
-            return True
-
-        if len(components) == 2:
-            # Second can be image or mention
-            if isinstance(components[1], discord.MediaGalleryComponent):
-                return len(components[1].items) == 1
-            return bool(isinstance(components[1], discord.TextDisplay))
-
-        if len(components) == 3:
-            # Second must be image, third must be mention
-            return bool(
-                isinstance(components[1], discord.MediaGalleryComponent)
-                and len(components[1].items) == 1
-                and isinstance(components[2], discord.TextDisplay)
-            )
-
-        return False
+        return len(components) == 1 or (
+            len(components) == 2
+            and isinstance(components[1], discord.MediaGalleryComponent)
+            and len(components[1].items) == 1
+        )
